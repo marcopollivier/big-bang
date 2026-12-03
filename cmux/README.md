@@ -72,6 +72,38 @@ bloco `browser` do `cmux.json`, por destino:
   pro sistema; `interceptTerminalOpenCommandInCmuxBrowser` faz o `open https://…`
   seguir as mesmas regras.
 
+## Manter o Mac acordado (☕ Keep Mac Awake)
+
+Não precisa de aba rodando `caffeinate`: o cmux tem um toggle nativo,
+**Keep Mac Awake**, no menu do app (**cmux → Keep Mac Awake**, fica com ✓ quando
+ligado) e no ícone do cmux na barra de menus. Este repo adiciona um jeito rápido
+de acionar:
+
+| Como | O quê |
+|---|---|
+| **`CMD+Ctrl+A`** | liga/desliga (action `caffeinate.toggle` do `cmux.json`) |
+| **Command Palette** (`CMD+Shift+P`) | "Toggle Keep Mac Awake" |
+| **Terminal** | `cmux-caffeinate [toggle\|on\|off\|status]` |
+
+A action abre uma aba que roda [`cmux/bin/cmux-caffeinate`](./bin/cmux-caffeinate)
+e fecha sozinha; o resultado aparece como notificação. O script usa o socket do
+cmux (`cmux rpc caffeine.status` / `caffeine.set`) e vai para
+`~/.local/bin` pelo `just link`.
+
+O que saber:
+
+- **Equivale a `caffeinate -i`.** O Mac não dorme por ociosidade, mas **a tela
+  pode apagar** (o `caffeinate -disu` antigo também mantinha a tela acesa). Se
+  precisar da tela acesa, rode `caffeinate -d` numa aba à parte.
+- **Não fica salvo.** Fechar o cmux (Cmd+Q) desliga; ao reabrir, começa desligado.
+- **Tampa fechada** ainda faz o Mac dormir (sem monitor externo) — igual ao
+  `caffeinate`.
+- Confira a asserção ativa com `pmset -g assertions | grep -i cmux`.
+- Sem o atalho/paleta? `actions` é recente no cmux: confira `cmux --version` e
+  `cmux config doctor` (deve listar `actions`). O menu do app funciona mesmo assim.
+- Alternativa sem repo: Ajustes do Sistema → Teclado → Atalhos de Teclado →
+  Atalhos de Apps → **+** → app cmux, título `Keep Mac Awake`.
+
 ## Replicar em outra máquina (checklist)
 
 O que faz o cmux "funcionar igual" está espalhado em **três lugares**; só o
@@ -79,9 +111,9 @@ primeiro é o repo. Siga na ordem:
 
 1. **Versão.** `just brew` (ou `brew install --cask cmux`; `--adopt` se o app já
    existia). `cmux --version` deve ser ≥ 0.64.
-2. **Arquivos do repo.** `just link` e depois `just doctor`: as duas linhas
-   `~/.config/ghostty/config` e `~/.config/cmux/cmux.json` têm de aparecer como
-   `ok … ->`. `cmux config doctor` deve listar `app, automation, browser, shortcuts, terminal`.
+2. **Arquivos do repo.** `just link` e depois `just doctor`: as linhas
+   `~/.config/ghostty/config`, `~/.config/cmux/cmux.json` e
+   `~/.local/bin/cmux-caffeinate` têm de aparecer como `ok … ->`. `cmux config doctor` deve listar `actions, app, automation, browser, shortcuts, terminal`.
 3. **Settings só da UI** (não têm chave no `cmux.json`):
    - **Extensions (beta)** — é o **botão de plugins** na sidebar. Rode
      `just cmux-settings` (grava o UserDefaults) e reabra o app; ou ligue nas
@@ -125,6 +157,7 @@ defaults read com.cmuxterm.app extensions.beta.enabled   # 1 = botão de plugins
 ls -la ~/.cmuxterm/claude-hook-sessions.json       # sessões registradas p/ resume
 grep -c cmux ~/.cursor/hooks.json                  # >0 = hook do Cursor instalado
 ls -la ~/.cmuxterm/cursor-hook-sessions.json       # sessões do Cursor p/ resume
+cmux-caffeinate status                             # Keep Mac Awake ligado/desligado
 ```
 
 Sintoma → causa provável: *sem botão de plugins* → Extensions (beta) desligado

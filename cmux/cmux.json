@@ -14,6 +14,9 @@
   // OBS: a APARÊNCIA do terminal (fonte, tema, transparência) fica no Ghostty
   // -> cmux/ghostty.config. O que NÃO cabe aqui (só na UI de Settings):
   // o beta "Extensions" (botão de plugins). Ver cmux/README.md.
+  //
+  // `actions` exige cmux recente (era recurso do nightly) — se o atalho/paleta
+  // não aparecer, confira `cmux --version` e o README.
 
   "app": {
     // Não perguntar ao sair (Cmd+Q): o auto-resume abaixo religa as sessões.
@@ -46,6 +49,26 @@
     "claudeCodeIntegration": true,
     // Controle via socket só pelo próprio cmux (default; fixado p/ não divergir).
     "socketControlMode": "cmuxOnly"
+  },
+
+  // Ações próprias (Command Palette + atalho). Ver cmux/README.md, "Manter o Mac acordado".
+  "actions": {
+    // Liga/desliga o "Keep Mac Awake" nativo do cmux (menu cmux → Keep Mac Awake)
+    // pelo script cmux/bin/cmux-caffeinate (symlink em ~/.local/bin via `just link`).
+    // Equivale a `caffeinate -i`: o Mac não dorme, mas a tela pode apagar.
+    "caffeinate.toggle": {
+      "type": "command",
+      "title": "Toggle Keep Mac Awake",
+      "subtitle": "Liga/desliga o Keep Mac Awake do cmux",
+      "keywords": ["caffeinate", "awake", "sleep", "cafe", "acordado"],
+      // Roda numa aba nova que fecha sozinha (`exit`): nunca digita dentro de um
+      // agente (Claude/Codex) que esteja focado. O aviso sai como notificação.
+      "command": "cmux-caffeinate toggle; exit",
+      "target": "newTabInCurrentPane",
+      // Livre nos atalhos padrão do cmux e no ghostty.config deste repo.
+      "shortcut": "cmd+ctrl+a",
+      "icon": { "type": "emoji", "value": "☕" }
+    }
   },
 
   // Atalhos remapeados pra bater com a memória muscular do WezTerm.

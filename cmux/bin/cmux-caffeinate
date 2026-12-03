@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# cmux-caffeinate — liga/desliga o "Keep Mac Awake" nativo do cmux (o mesmo do
+# menu cmux → Keep Mac Awake). Sem aba rodando `caffeinate`: o próprio cmux
+# segura a asserção de energia e solta ao sair do app.
+#
+# Equivale a `caffeinate -i`: o Mac não dorme por ociosidade, mas a TELA pode
+# apagar. Não fica salvo — fechar o cmux desliga. Ver cmux/README.md.
+#
+# Uso: cmux-caffeinate [toggle|on|off|status]   (padrão: toggle)
+# Symlinkado em ~/.local/bin pelo `just link`; acionado pela action
+# `caffeinate.toggle` do cmux/cmux.json (atalho + Command Palette).
+set -euo pipefail
+
+TITLE="☕ Keep Mac Awake"
+
+# Avisa no cmux (banner do macOS + painel de notificações) e no terminal. A action
+# roda numa aba temporária que fecha logo depois, então só o echo não bastaria.
+say() {
+  echo "$TITLE: $1"
+  cmux notify --title "$TITLE" --body "$1" >/dev/null 2>&1 || true
+}
+
+die() {
+  say "$1" >&2
+  exit 1
+}
+
+command -v cmux >/dev/null 2>&1 || {
+  echo "$TITLE: comando cmux não encontrado (rode dentro de um terminal do cmux)" >&2
+  exit 1
+}
+command -v jq >/dev/null 2>&1 || die "jq não encontrado (just brew)"
+
+# Chama um método caffeine.* do socket do cmux e imprime o JSON da resposta.
+rpc() {
+  local out
+  if ! out="$(cmux rpc "$@" 2>&1)"; then
+    if grep -q 'method_not_found' <<<"$out"; then
+      die "esta versão do cmux não tem o Keep Mac Awake nativo — atualize o app"
+    fi
+    die "falha ao falar com o cmux: $out"
+  fi
+  printf '%s\n' "$out"
+}
+
+enabled() {
+  rpc caffeine.status | jq -r '.enabled'
+}
+
+set_enabled() {
+  local want="$1" got
+  got="$(rpc caffeine.set "{\"enabled\":$want}" | jq -r '.enabled')"
+  [[ "$got" == "$want" ]] || die "o cmux não aplicou a mudança (pedido: $want, estado: $got)"
+  if [[ "$got" == true ]]; then say "ligado — o Mac não vai dormir (a tela pode apagar)"; else say "desligado"; fi
+}
+
+# Estado lido numa atribuição: se o rpc falhar, o `set -e` para aqui (dentro de
+# um `[[ "$(…)" ]]` a falha passaria batido e o toggle seguiria às cegas).
+case "${1:-toggle}" in
+on) set_enabled true ;;
+off) set_enabled false ;;
+toggle)
+  state="$(enabled)"
+  if [[ "$state" == true ]]; then set_enabled false; else set_enabled true; fi
+  ;;
+status)
+  state="$(enabled)"
+  if [[ "$state" == true ]]; then echo "$TITLE: ligado"; else echo "$TITLE: desligado"; fi
+  ;;
+-h | --help) sed -n '2,11s/^# \{0,1\}//p' "$0" ;;
+*)
+  echo "uso: ${0##*/} [toggle|on|off|status]" >&2
+  exit 2
+  ;;
+esac

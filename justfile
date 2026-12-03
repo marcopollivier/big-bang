@@ -25,6 +25,7 @@ mise/config.toml           .config/mise/config.toml
 wezterm/.wezterm.lua       .config/wezterm/wezterm.lua
 cmux/ghostty.config        .config/ghostty/config
 cmux/cmux.json             .config/cmux/cmux.json
+cmux/bin/cmux-caffeinate   .local/bin/cmux-caffeinate
 claude/CLAUDE.md           .claude/CLAUDE.md
 claude/commands            .claude/commands
 claude/agents              .claude/agents

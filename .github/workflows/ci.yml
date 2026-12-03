@@ -34,7 +34,7 @@ jobs:
           args: --check nvim/
 
       - name: Lint shell scripts (shellcheck)
-        run: shellcheck -x claude/usage.sh claude/statusline.sh claude/hooks/*.sh wezterm/sysinfo.sh scripts/report.sh claude/skills/wrap-up/*.sh claude/skills/wrap-up/scripts/*.sh claude/skills/wrap-up/scripts/probes/*.sh
+        run: shellcheck -x claude/usage.sh claude/statusline.sh claude/hooks/*.sh wezterm/sysinfo.sh cmux/bin/cmux-caffeinate scripts/report.sh claude/skills/wrap-up/*.sh claude/skills/wrap-up/scripts/*.sh claude/skills/wrap-up/scripts/probes/*.sh
 
       # Os hooks do Claude bloqueiam comandos/arquivos: um erro de sintaxe neles sai com
       # exit 2 e bloquearia TUDO, então rodam contra a bateria de casos a cada PR.
