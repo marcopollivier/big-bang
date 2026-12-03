@@ -72,6 +72,48 @@ bloco `browser` do `cmux.json`, por destino:
   pro sistema; `interceptTerminalOpenCommandInCmuxBrowser` faz o `open https://…`
   seguir as mesmas regras.
 
+## Consumo de IA (Claude + Cursor) na sidebar
+
+Um workspace fixado no topo, **📊 IA**, mostra o consumo **lido do servidor**
+(não dos logs locais), atualizado a cada 5 min:
+
+| Pill | O quê | Fonte |
+|---|---|---|
+| `Claude 5h 42%` · `7d 18%` | janelas de 5h e de 7 dias (igual ao `/usage`) | `api.anthropic.com/api/oauth/usage` |
+| `mês $212/$300` | gasto do mês vs limite (todas as máquinas/superfícies) | idem, `extra_usage` |
+| `Cursor $38/$100` | teto pessoal do ciclo (time: `overall`; senão o plano) | `cursor.com/api/usage-summary` |
+
+Cor por uso: verde < 70% · laranja ≥ 70% · vermelho ≥ 85% · cinza = sem dado. A
+barra de progresso mostra o **maior** dos percentuais; a descrição do workspace
+traz os detalhes (horário de reset, fim do ciclo do Cursor, último update).
+
+**Abrir:** Command Palette → "Uso de IA: abrir painel" (ou `ai-usage start` num
+terminal do cmux). Cria o workspace sem tirar o foco e o fixa no topo; se já
+existir, não duplica. Parar: `Ctrl+C` no terminal dele (limpa as pills).
+
+| Comando | O quê |
+|---|---|
+| `ai-usage start` | cria o workspace **📊 IA** rodando o `watch` |
+| `ai-usage watch [-i 300]` | loop: busca + publica no workspace atual (mín. 60s) |
+| `ai-usage fetch` | imprime o JSON normalizado (cache em `~/.cache/big-bang/ai-usage.json`) |
+| `ai-usage probe` | diagnóstico: o que foi achado e a **estrutura** das respostas (sem tokens) |
+
+O script é [`bin/ai-usage`](./bin/ai-usage) (symlink em `~/.local/bin` pelo
+`just link`); os testes ([`test.sh`](./test.sh)) rodam no CI com fakes, sem rede.
+
+O que saber:
+
+- **Endpoints não oficiais** (os mesmos usados pelo CodexBar e afins). Se mudarem,
+  a pill vira `?` e o motivo aparece na descrição — rode `ai-usage probe`.
+- **Credenciais são as dos apps, só leitura.** Claude: Keychain
+  `Claude Code-credentials` (ou `~/.claude/.credentials.json`) — na 1ª vez o
+  macOS pergunta se o `security` pode ler: **Permitir sempre**. Cursor: o
+  `state.vscdb` do app. O token vai ao `curl` pelo stdin (nunca em argv/log/cache)
+  e **nunca é renovado** aqui: vencido, a pill pede para abrir o `claude`/Cursor.
+- **`extra_usage` em centavos** é suposição (`AI_USAGE_CENTS_CLAUDE=0` se o
+  `probe` mostrar dólares). Confira o `mês` contra a tela do Claude na 1ª vez.
+- Precisa estar **logado** no Claude Code e no app do Cursor nesta máquina.
+
 ## Replicar em outra máquina (checklist)
 
 O que faz o cmux "funcionar igual" está espalhado em **três lugares**; só o
@@ -79,9 +121,10 @@ primeiro é o repo. Siga na ordem:
 
 1. **Versão.** `just brew` (ou `brew install --cask cmux`; `--adopt` se o app já
    existia). `cmux --version` deve ser ≥ 0.64.
-2. **Arquivos do repo.** `just link` e depois `just doctor`: as duas linhas
-   `~/.config/ghostty/config` e `~/.config/cmux/cmux.json` têm de aparecer como
-   `ok … ->`. `cmux config doctor` deve listar `app, automation, browser, shortcuts, terminal`.
+2. **Arquivos do repo.** `just link` e depois `just doctor`: as linhas
+   `~/.config/ghostty/config`, `~/.config/cmux/cmux.json` e `~/.local/bin/ai-usage`
+   têm de aparecer como `ok … ->`. `cmux config doctor` deve listar
+   `actions, app, automation, browser, shortcuts, terminal`.
 3. **Settings só da UI** (não têm chave no `cmux.json`):
    - **Extensions (beta)** — é o **botão de plugins** na sidebar. Rode
      `just cmux-settings` (grava o UserDefaults) e reabra o app; ou ligue nas
@@ -125,6 +168,7 @@ defaults read com.cmuxterm.app extensions.beta.enabled   # 1 = botão de plugins
 ls -la ~/.cmuxterm/claude-hook-sessions.json       # sessões registradas p/ resume
 grep -c cmux ~/.cursor/hooks.json                  # >0 = hook do Cursor instalado
 ls -la ~/.cmuxterm/cursor-hook-sessions.json       # sessões do Cursor p/ resume
+ai-usage probe                                     # consumo de IA: fontes e formato das respostas
 ```
 
 Sintoma → causa provável: *sem botão de plugins* → Extensions (beta) desligado

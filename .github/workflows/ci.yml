@@ -34,7 +34,7 @@ jobs:
           args: --check nvim/
 
       - name: Lint shell scripts (shellcheck)
-        run: shellcheck -x claude/usage.sh claude/statusline.sh claude/hooks/*.sh wezterm/sysinfo.sh scripts/report.sh claude/skills/wrap-up/*.sh claude/skills/wrap-up/scripts/*.sh claude/skills/wrap-up/scripts/probes/*.sh
+        run: shellcheck -x claude/usage.sh claude/statusline.sh claude/hooks/*.sh wezterm/sysinfo.sh cmux/bin/ai-usage cmux/test.sh scripts/report.sh claude/skills/wrap-up/*.sh claude/skills/wrap-up/scripts/*.sh claude/skills/wrap-up/scripts/probes/*.sh
 
       # Os hooks do Claude bloqueiam comandos/arquivos: um erro de sintaxe neles sai com
       # exit 2 e bloquearia TUDO, então rodam contra a bateria de casos a cada PR.
@@ -48,6 +48,11 @@ jobs:
       # que não está provado como mergeado (repo descartável + gh falso).
       - name: Test wrap-up skill
         run: claude/skills/wrap-up/test.sh
+
+      # Coletor de consumo de IA: curl/security/sqlite3/cmux falsos — sem rede nem
+      # credencial; garante também que token nenhum vaza em argv/saída.
+      - name: Test cmux ai-usage
+        run: cmux/test.sh
 
       # cmux/cmux.json é JSONC (comentários): validado à parte, contra o schema do cmux
       - name: Validate JSON files
