@@ -48,6 +48,23 @@
     "socketControlMode": "cmuxOnly"
   },
 
+  // Ações próprias (Command Palette). `actions` é recente no cmux (era do nightly).
+  "actions": {
+    // Abre o workspace fixado "📊 IA" com o consumo de Claude + Cursor vindo do
+    // servidor (cmux/bin/ai-usage, symlink em ~/.local/bin via `just link`).
+    // Ver cmux/README.md, "Consumo de IA".
+    "ai-usage.start": {
+      "type": "command",
+      "title": "Uso de IA: abrir painel",
+      "subtitle": "Claude (5h, 7d, mês) e Cursor sempre visíveis na sidebar",
+      "keywords": ["claude", "cursor", "usage", "uso", "consumo", "limite", "tokens"],
+      // Aba nova que fecha sozinha (`exit`): nunca digita dentro de um agente focado.
+      "command": "ai-usage start; exit",
+      "target": "newTabInCurrentPane",
+      "icon": { "type": "emoji", "value": "📊" }
+    }
+  },
+
   // Atalhos remapeados pra bater com a memória muscular do WezTerm.
   // (Defaults do cmux ao lado pra referência.)
   "shortcuts": {

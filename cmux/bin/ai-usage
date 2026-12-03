@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# ai-usage — consumo de IA (Claude + Cursor) lido do SERVIDOR, sempre visível
+# no cmux. Ver cmux/README.md, "Consumo de IA".
+#
+#   ai-usage start            cria o workspace fixado "📊 IA" rodando o `watch`
+#   ai-usage watch [-i SEG]   loop: busca + publica no workspace atual (padrão 300s)
+#   ai-usage publish          uma rodada: busca + publica (pills/progresso/descrição)
+#   ai-usage fetch            busca e imprime o JSON normalizado (grava o cache)
+#   ai-usage probe            diagnóstico: quais fontes respondem e as CHAVES do JSON
+#
+# Fontes (não oficiais — podem mudar; falha aparece como "?" e nunca trava):
+#   Claude  GET api.anthropic.com/api/oauth/usage  (token do Claude Code: Keychain
+#           "Claude Code-credentials" ou ~/.claude/.credentials.json)
+#   Cursor  GET cursor.com/api/usage-summary  (token do app: state.vscdb,
+#           chave cursorAuth/accessToken, enviado como cookie de sessão)
+#
+# Segurança: token só em variável, enviado ao curl pelo stdin (`curl -K -`) —
+# nunca em argv (visível no `ps`), em log ou no cache. O token do Claude NUNCA é
+# renovado aqui (o refresh rotaciona e derrubaria a sessão do Claude Code):
+# vencido, a saída pede para abrir o `claude`.
+#
+# Overrides por env (testes / ajuste fino):
+#   AI_USAGE_CACHE         cache JSON (padrão ~/.cache/big-bang/ai-usage.json)
+#   AI_USAGE_INTERVAL      intervalo do watch em segundos (padrão 300)
+#   AI_USAGE_CLAUDE_CREDS  arquivo de credenciais do Claude (padrão ~/.claude/.credentials.json)
+#   AI_USAGE_CURSOR_DB     state.vscdb do Cursor
+#   AI_USAGE_CENTS_CLAUDE  1 = extra_usage do Claude vem em centavos (padrão 1)
+# ---------------------------------------------------------------------------
+set -uo pipefail
+export LC_NUMERIC=C
+
+TITLE="📊 IA"
+cache="${AI_USAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/big-bang/ai-usage.json}"
+interval="${AI_USAGE_INTERVAL:-300}"
+claude_creds="${AI_USAGE_CLAUDE_CREDS:-$HOME/.claude/.credentials.json}"
+cursor_db="${AI_USAGE_CURSOR_DB:-$HOME/Library/Application Support/Cursor/User/globalStorage/state.vscdb}"
+claude_cents="${AI_USAGE_CENTS_CLAUDE:-1}"
+ua="big-bang-ai-usage/1"
+
+die() {
+  echo "ai-usage: $*" >&2
+  exit 1
+}
+need() { command -v "$1" >/dev/null 2>&1 || die "comando '$1' não encontrado${2:+ ($2)}"; }
+
+# --- HTTP ----------------------------------------------------------------------
+# http URL BODY_FILE  (cabeçalhos extras chegam pelo stdin, em sintaxe de config
+# do curl: `header = "Nome: valor"`). Imprime o status HTTP (000 = rede).
+http() {
+  local url="$1" out="$2"
+  curl -sS --max-time 20 -K - -o "$out" -w '%{http_code}' \
+    -H "Accept: application/json" -A "$ua" "$url" 2>/dev/null || true
+}
+
+# --- Claude --------------------------------------------------------------------
+# Imprime o JSON de credenciais do Claude Code (Keychain primeiro, depois arquivo).
+claude_credentials() {
+  local raw=""
+  if command -v security >/dev/null 2>&1; then
+    raw="$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null || true)"
+  fi
+  if [[ -z "$raw" && -r "$claude_creds" ]]; then raw="$(cat "$claude_creds")"; fi
+  printf '%s' "$raw"
+}
+
+# fetch_claude TMPDIR → imprime o bloco "claude" normalizado.
+fetch_claude() {
+  local tmp="$1" creds token exp code now
+  now="$(date +%s)"
+  creds="$(claude_credentials)"
+  token="$(jq -r '.claudeAiOauth.accessToken // empty' <<<"$creds" 2>/dev/null)"
+  if [[ -z "$token" ]]; then
+    jq -nc '{ok:false, error:"sem login do Claude Code (rode `claude` e faça login)"}'
+    return
+  fi
+  exp="$(jq -r '.claudeAiOauth.expiresAt // 0' <<<"$creds" 2>/dev/null)"
+  if [[ "$exp" =~ ^[0-9]+$ ]] && ((exp > 0 && exp / 1000 < now)); then
+    jq -nc '{ok:false, error:"token do Claude vencido (abra o `claude` para renovar)"}'
+    return
+  fi
+  code="$(http "https://api.anthropic.com/api/oauth/usage" "$tmp/claude.json" <<EOF
+header = "Authorization: Bearer $token"
+header = "anthropic-beta: oauth-2025-04-20"
+EOF
+)"
+  unset token creds
+  if [[ "$code" != 200 ]]; then
+    jq -nc --arg c "$code" '{ok:false, error:("Claude HTTP " + $c + (if $c == "401" or $c == "403" then " (abra o `claude` para renovar o login)" elif $c == "429" then " (limite de consultas; tente com intervalo maior)" elif $c == "000" then " (sem rede)" else "" end))}'
+    return
+  fi
+  jq -c --argjson cents "$claude_cents" '
+    def ts: if type == "string" then (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601? // null) else null end;
+    def win: if type == "object" and (.utilization != null) then {pct: (.utilization | floor), resets_at: (.resets_at | ts)} else null end;
+    def money: if . == null then null elif $cents == 1 then . / 100 else . end;
+    {ok: true,
+     five_hour: (.five_hour | win),
+     seven_day: (.seven_day | win),
+     month: (if (.extra_usage | type) == "object" and (.extra_usage.is_enabled // false)
+             then {used: (.extra_usage.used_credits | money),
+                   limit: (.extra_usage.monthly_limit | money),
+                   pct: ((.extra_usage.utilization // (if (.extra_usage.monthly_limit // 0) > 0
+                          then (.extra_usage.used_credits / .extra_usage.monthly_limit * 100) else null end))
+                        | if . == null then null else floor end)}
+             else null end)}' "$tmp/claude.json" 2>/dev/null ||
+    jq -nc '{ok:false, error:"resposta do Claude em formato inesperado (rode: ai-usage probe)"}'
+}
+
+# --- Cursor --------------------------------------------------------------------
+cursor_token() {
+  [[ -r "$cursor_db" ]] || return 0
+  command -v sqlite3 >/dev/null 2>&1 || return 0
+  sqlite3 -readonly "$cursor_db" "SELECT value FROM ItemTable WHERE key='cursorAuth/accessToken'" 2>/dev/null |
+    tr -d '"\r\n'
+}
+
+# fetch_cursor TMPDIR → imprime o bloco "cursor" normalizado.
+fetch_cursor() {
+  local tmp="$1" token sub uid code now
+  now="$(date +%s)"
+  token="$(cursor_token)"
+  if [[ -z "$token" ]]; then
+    jq -nc '{ok:false, error:"sem login do Cursor (abra o app e entre na conta)"}'
+    return
+  fi
+  if [[ "$token" == cursor-safe-storage:* ]]; then
+    jq -nc '{ok:false, error:"token do Cursor criptografado (ainda não suportado)"}'
+    return
+  fi
+  # JWT: payload em base64url → sub ("auth0|user_…") e exp.
+  local claims
+  claims="$(jq -Rc 'split(".")[1] // "" | gsub("-"; "+") | gsub("_"; "/")
+    | . + ("=" * ((4 - (length % 4)) % 4)) | @base64d | fromjson' <<<"$token" 2>/dev/null)"
+  sub="$(jq -r '.sub // empty' <<<"$claims" 2>/dev/null)"
+  if [[ -z "$sub" ]]; then
+    jq -nc '{ok:false, error:"token do Cursor ilegível"}'
+    return
+  fi
+  local exp
+  exp="$(jq -r '.exp // 0' <<<"$claims" 2>/dev/null)"
+  if [[ "$exp" =~ ^[0-9]+$ ]] && ((exp > 0 && exp < now + 60)); then
+    jq -nc '{ok:false, error:"login do Cursor vencido (abra o app para renovar)"}'
+    return
+  fi
+  uid="${sub##*|}"
+  code="$(http "https://cursor.com/api/usage-summary" "$tmp/cursor.json" <<EOF
+header = "Cookie: WorkosCursorSessionToken=${uid}%3A%3A${token}"
+EOF
+)"
+  unset token claims
+  if [[ "$code" != 200 ]]; then
+    jq -nc --arg c "$code" '{ok:false, error:("Cursor HTTP " + $c + (if $c == "401" or $c == "403" then " (abra o app do Cursor para renovar o login)" elif $c == "000" then " (sem rede)" else "" end))}'
+    return
+  fi
+  # Valores em centavos. Membro de time: o teto pessoal é `overall`; sem ele,
+  # o plano incluído (+ on-demand, se ligado).
+  jq -c '
+    def ts: if type == "string" then (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601? // null) else null end;
+    def usd: if . == null then null else . / 100 end;
+    def bucket($k): if (.enabled != false) and (.limit // 0) > 0
+      then {kind: $k, used: (.used | usd), limit: (.limit | usd), pct: ((.used // 0) / .limit * 100 | floor)} else null end;
+    (.individualUsage // {}) as $i
+    | ( ($i.overall // {} | bucket("overall"))
+        // ($i.plan // {} | bucket("plan"))
+        // ((.teamUsage.pooled // {}) | bucket("pooled")) ) as $b
+    | {ok: ($b != null),
+       membership: (.membershipType // null),
+       cycle_end: (.billingCycleEnd | ts),
+       on_demand: (($i.onDemand // {}) | if (.enabled // false) then {used: (.used | usd), limit: (.limit | usd)} else null end)}
+      + (if $b == null then {error: "Cursor sem limite numérico (plano ilimitado?)"} else $b end)' \
+    "$tmp/cursor.json" 2>/dev/null ||
+    jq -nc '{ok:false, error:"resposta do Cursor em formato inesperado (rode: ai-usage probe)"}'
+}
+
+# --- fetch / cache ---------------------------------------------------------------
+fetch() {
+  local tmp claude cursor out
+  tmp="$(mktemp -d)"
+  claude="$(fetch_claude "$tmp")"
+  cursor="$(fetch_cursor "$tmp")"
+  rm -rf "$tmp"
+  out="$(jq -nc --argjson c "$claude" --argjson u "$cursor" --argjson at "$(date +%s)" \
+    '{at: $at, claude: $c, cursor: $u}')"
+  mkdir -p "$(dirname "$cache")"
+  printf '%s\n' "$out" >"$cache.tmp" && mv "$cache.tmp" "$cache"
+  printf '%s\n' "$out"
+}
+
+# --- publish -------------------------------------------------------------------
+# Cor por limiar (mesmos do claude/statusline.sh): <70 verde · 70 laranja · 85 vermelho.
+color_for() {
+  local p="${1:-}"
+  if [[ ! "$p" =~ ^[0-9]+$ ]]; then echo "#8E8E93"
+  elif ((p >= 85)); then echo "#FF3B30"
+  elif ((p >= 70)); then echo "#FF9500"
+  else echo "#34C759"; fi
+}
+
+# pill KEY TEXTO PCT PRIORIDADE
+pill() {
+  cmux set-status "$1" "$2" --icon "${5:-sparkle}" --color "$(color_for "$3")" --priority "$4" >/dev/null 2>&1 || true
+}
+
+# Linhas prontas para a sidebar, a partir do JSON normalizado (stdin).
+render() {
+  jq -r '
+    def money: if . == null then "?" else "$\(. | round)" end;
+    def hm: if . == null then "" else (strflocaltime("%H:%M")) end;
+    def dm: if . == null then "" else (strflocaltime("%d/%m")) end;
+    .claude as $c | .cursor as $u
+    | "C5\t" + (if $c.ok and $c.five_hour then "Claude 5h \($c.five_hour.pct)%\t\($c.five_hour.pct)" else "Claude ?\t" end),
+      "C7\t" + (if $c.ok and $c.seven_day then "7d \($c.seven_day.pct)%\t\($c.seven_day.pct)" else "\t" end),
+      "CM\t" + (if $c.ok and $c.month then "mês \($c.month.used | money)/\($c.month.limit | money)\t\($c.month.pct // "")" else "\t" end),
+      "CU\t" + (if $u.ok then "Cursor \($u.used | money)/\($u.limit | money)\t\($u.pct)" else "Cursor ?\t" end),
+      "DESC\t" + ([
+        (if $c.ok then
+           "Claude " + ([ (if $c.five_hour then "5h \($c.five_hour.pct)% (reseta \($c.five_hour.resets_at | hm))" else empty end),
+                          (if $c.seven_day then "7d \($c.seven_day.pct)%" else empty end),
+                          (if $c.month then "mês \($c.month.used | money)/\($c.month.limit | money)" else empty end) ] | join(" · "))
+         else "Claude: \($c.error)" end),
+        (if $u.ok then "Cursor \($u.used | money)/\($u.limit | money) (\($u.pct)%, até \($u.cycle_end | dm))"
+         else "Cursor: \($u.error)" end),
+        "atualizado \(.at | hm)"
+      ] | join("\n") | @json),
+      "MAX\t" + ([ $c.five_hour.pct?, $c.seven_day.pct?, $c.month.pct?, $u.pct? ] | map(select(type == "number")) | max // "" | tostring)'
+}
+
+publish() {
+  local json key text pct desc max
+  json="$(fetch)"
+  while IFS=$'\t' read -r key text pct; do
+    case "$key" in
+    C5) pill ai-claude-5h "$text" "$pct" 40 ;;
+    C7) [[ -n "$text" ]] && pill ai-claude-7d "$text" "$pct" 39 ;;
+    CM) [[ -n "$text" ]] && pill ai-claude-month "$text" "$pct" 38 dollarsign.circle ;;
+    CU) pill ai-cursor "$text" "$pct" 37 cursorarrow ;;
+    DESC) desc="$(jq -r . <<<"$text")" ;;
+    MAX) max="$text" ;;
+    esac
+  done < <(render <<<"$json")
+  if [[ -n "${desc:-}" ]]; then
+    cmux workspace-action --action set-description --description "$desc" >/dev/null 2>&1 || true
+  fi
+  if [[ "${max:-}" =~ ^[0-9]+$ ]]; then
+    cmux set-progress "$(awk -v p="$max" 'BEGIN { printf "%.2f", (p > 100 ? 100 : p) / 100 }')" \
+      --label "maior uso: $max%" >/dev/null 2>&1 || true
+  fi
+  printf '%s\n' "${desc:-}"
+}
+
+clear_published() {
+  local k
+  for k in ai-claude-5h ai-claude-7d ai-claude-month ai-cursor; do cmux clear-status "$k" >/dev/null 2>&1 || true; done
+  cmux clear-progress >/dev/null 2>&1 || true
+}
+
+watch() {
+  [[ -n "${CMUX_WORKSPACE_ID:-}" ]] || die "rode dentro de um terminal do cmux (ou use: ai-usage start)"
+  local pidfile="${cache%.json}.watch.pid" old
+  mkdir -p "$(dirname "$cache")"
+  old="$(cat "$pidfile" 2>/dev/null || true)"
+  if [[ "$old" =~ ^[0-9]+$ ]] && [[ "$old" != "$$" ]] && kill -0 "$old" 2>/dev/null; then
+    die "já há um watch rodando (pid $old)"
+  fi
+  echo "$$" >"$pidfile"
+  trap 'clear_published; rm -f "$pidfile"; exit 0' INT TERM
+  trap 'rm -f "$pidfile"' EXIT
+  cmux workspace-action --action pin >/dev/null 2>&1 || true
+  cmux workspace-action --action move-top >/dev/null 2>&1 || true
+  while :; do
+    clear
+    echo "$TITLE — atualiza a cada ${interval}s (Ctrl+C para parar)"
+    echo
+    publish
+    sleep "$interval"
+  done
+}
+
+start() {
+  # Já existe? (título exato na janela atual)
+  if cmux list-workspaces --json 2>/dev/null | jq -e --arg t "$TITLE" '.workspaces[]? | select(.title == $t)' >/dev/null 2>&1; then
+    echo "ai-usage: o workspace \"$TITLE\" já está aberto"
+    return 0
+  fi
+  cmux new-workspace --name "$TITLE" --command "ai-usage watch" --focus false >/dev/null ||
+    die "não consegui criar o workspace (cmux rodando?)"
+  echo "ai-usage: workspace \"$TITLE\" criado (fixado no topo da sidebar)"
+}
+
+# Diagnóstico sem segredos: o que existe e as CHAVES (não os valores) das respostas.
+probe() {
+  local tmp creds code
+  tmp="$(mktemp -d)"
+  echo "## Claude"
+  creds="$(claude_credentials)"
+  if jq -e '.claudeAiOauth.accessToken' <<<"$creds" >/dev/null 2>&1; then
+    echo "  credenciais: ok (chaves: $(jq -r '.claudeAiOauth | keys | join(", ")' <<<"$creds"))"
+    echo "  expira em: $(jq -r '.claudeAiOauth.expiresAt // 0 | . / 1000 | floor | strflocaltime("%d/%m %H:%M")' <<<"$creds")"
+  else
+    echo "  credenciais: NÃO encontradas (Keychain 'Claude Code-credentials' / $claude_creds)"
+  fi
+  unset creds
+  fetch_claude "$tmp" >"$tmp/claude.norm"
+  echo "  normalizado: $(cat "$tmp/claude.norm")"
+  if [[ -s "$tmp/claude.json" ]]; then
+    echo "  resposta (estrutura, sem valores de texto):"
+    jq 'walk(if type == "string" then "<str>" else . end)' "$tmp/claude.json" 2>/dev/null | sed 's/^/    /' ||
+      echo "    (não é JSON)"
+  fi
+  echo "## Cursor"
+  if [[ -r "$cursor_db" ]]; then echo "  state.vscdb: ok"; else echo "  state.vscdb: NÃO encontrado ($cursor_db)"; fi
+  code="$(cursor_token)"
+  if [[ -z "$code" ]]; then echo "  token: NÃO encontrado"
+  elif [[ "$code" == cursor-safe-storage:* ]]; then echo "  token: criptografado (cursor-safe-storage)"
+  else echo "  token: ok (JWT com ${#code} caracteres)"; fi
+  code=""
+  fetch_cursor "$tmp" >"$tmp/cursor.norm"
+  echo "  normalizado: $(cat "$tmp/cursor.norm")"
+  if [[ -s "$tmp/cursor.json" ]]; then
+    echo "  resposta (estrutura, sem valores de texto):"
+    jq 'walk(if type == "string" then "<str>" else . end)' "$tmp/cursor.json" 2>/dev/null | sed 's/^/    /' ||
+      echo "    (não é JSON)"
+  fi
+  rm -rf "$tmp"
+}
+
+need jq "just brew"
+need curl
+
+cmd="${1:-publish}"
+shift || true
+case "$cmd" in
+fetch) fetch ;;
+publish)
+  [[ -n "${CMUX_WORKSPACE_ID:-}" ]] || die "rode dentro de um terminal do cmux (ou use: ai-usage fetch)"
+  need cmux
+  publish
+  ;;
+watch)
+  if [[ "${1:-}" == -i || "${1:-}" == --interval ]]; then interval="${2:?intervalo em segundos}"; fi
+  if [[ ! "$interval" =~ ^[0-9]+$ ]] || ((interval < 60)); then die "intervalo mínimo: 60s"; fi
+  need cmux
+  watch
+  ;;
+start)
+  need cmux
+  start
+  ;;
+probe) probe ;;
+-h | --help | help) sed -n '3,30s/^# \{0,1\}//p' "$0" ;;
+*)
+  echo "uso: ${0##*/} [start|watch|publish|fetch|probe]" >&2
+  exit 2
+  ;;
+esac
